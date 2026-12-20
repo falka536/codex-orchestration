@@ -7,7 +7,7 @@ export function renderReport(state) {
   if (state.stages) {
     lines.push('## 工程の状況', '', '| 担当 | 状態 |', '|---|---|');
     for (const role of state.stages) {
-      const latest = [...(state.history ?? [])].reverse().find(entry => entry.role === role && entry.round === state.round && (entry.revision ?? 0) === (state.revision ?? 0) && entry.phase !== 'consultation');
+      const latest = [...(state.history ?? [])].reverse().find(entry => !entry.stale && entry.role === role && entry.round === state.round && (entry.revision ?? 0) === (state.revision ?? 0) && entry.phase !== 'consultation');
       const label = state.status === 'waiting' && role === 'leader' ? '相談・入力待ち' : latest ? statusLabel(latest.result.status) : state.status === 'running' && state.stage === role ? '実行中' : '未実行';
       lines.push(`| ${role} | ${label} |`);
     }
@@ -15,7 +15,8 @@ export function renderReport(state) {
   }
   for (const entry of state.history ?? []) {
     const result = entry.result;
-    lines.push(`## ${entry.round}周目 ${entry.role}${entry.phase === 'consultation' ? '（相談）' : ''}: ${statusLabel(result.status)}`, '', result.summary, '');
+    lines.push(`## ${entry.round}周目 ${entry.role}${entry.phase === 'consultation' ? '（相談）' : ''}: ${statusLabel(result.status)}${entry.stale ? '（無効・参考記録）' : ''}`, '', result.summary, '');
+    if (entry.stale) lines.push(`無効化理由: ${entry.invalidatedBy}`, '');
     for (const [title, values] of [['確認結果', result.checks], ['指摘・未確認事項', result.issues], ['成果物', result.artifacts]]) {
       if (values.length) lines.push(`### ${title}`, '', ...values.map(value => `- ${value}`), '');
     }

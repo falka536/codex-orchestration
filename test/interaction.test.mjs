@@ -112,3 +112,113 @@ test('user answers the leader and retries blocked work in the same terminal sess
   assert.match(screen, /workerを再実行/);
   assert.match(screen, /========== 完了/);
 });
+
+test('input during execution invalidates the old result and requires approved restart', async t => {
+  const root = await temp(t);
+  await mkdir(join(root, 'target'));
+  await writeFile(join(root, 'settings.json'), JSON.stringify({ target: './target' }));
+  const input = new PassThrough();
+  let screen = '', attempts = 0;
+  const output = new Writable({ write(chunk, encoding, callback) { screen += chunk.toString(); callback(); } });
+  const good = { status: 'completed', summary: 'done', artifacts: [], checks: [], issues: [], decision: 'none', specification: '' };
+  const calls = [];
+  const running = main({ root, args: [], input, output, runnerFactory: () => async (role, context) => {
+    calls.push(`${role}:${context.phase}:${context.revision ?? 'planning'}`);
+    if (context.phase === 'planning') {
+      input.write('/run\n');
+      return { ...good, decision: 'ready', specification: '# Original' };
+    }
+    if (role === 'worker' && ++attempts === 1) {
+      input.write('/status\nChange movement limit to 2\n');
+      return good;
+    }
+    if (context.phase === 'consultation') {
+      assert.match(context.reason.userGuidance, /movement limit to 2/);
+      assert.deepEqual(context.results, {});
+      input.write('/retry\n/run\n');
+      return { ...good, decision: 'ready', specification: '# Updated\n\nMovement limit: 2' };
+    }
+    assert.equal(context.revision, 1);
+    assert.match(context.specification, /Movement limit: 2/);
+    assert.match(context.feedback.userGuidance, /movement limit to 2/);
+    return { ...good, checks: role === 'tester' ? ['npm test: passed'] : [], decision: role === 'leader' ? 'complete' : 'none' };
+  } });
+  input.write('Build movement\n');
+  const state = await running;
+  input.end();
+  assert.equal(state.status, 'completed');
+  assert.equal(state.history[0].stale, true);
+  assert.deepEqual(calls, ['leader:planning:planning', 'worker:execution:0', 'leader:consultation:0', 'worker:execution:1', 'tester:execution:1', 'reviewer:execution:1', 'leader:execution:1']);
+  assert.match(screen, /途中指示で旧条件の結果は無効/);
+  const [name] = await readdir(join(root, 'tasks'));
+  const report = await readFile(join(root, 'tasks', name, 'logs', 'final-report.md'), 'utf8');
+  assert.match(report, /無効・参考記録/);
+});
+
+test('editing the specification during execution returns the edited draft to the leader', async t => {
+  const root = await temp(t);
+  await mkdir(join(root, 'target'));
+  await writeFile(join(root, 'settings.json'), JSON.stringify({ target: './target' }));
+  const input = new PassThrough();
+  const output = new Writable({ write(chunk, encoding, callback) { callback(); } });
+  const good = { status: 'completed', summary: 'done', artifacts: [], checks: [], issues: [], decision: 'none', specification: '' };
+  const running = main({ root, args: [], input, output, runnerFactory: () => async (role, context) => {
+    if (context.phase === 'planning') {
+      input.write('/run\n');
+      return { ...good, decision: 'ready', specification: '# Original' };
+    }
+    if (role === 'worker') {
+      const [name] = await readdir(join(root, 'tasks'));
+      await writeFile(join(root, 'tasks', name, 'specification.md'), '# Edited by user');
+      return good;
+    }
+    assert.equal(context.phase, 'consultation');
+    assert.equal(context.currentSpecification, '# Edited by user');
+    input.write('/quit\n');
+    return { ...good, decision: 'clarify' };
+  } });
+  input.write('Build feature\n');
+  const state = await running;
+  input.end();
+  assert.equal(state.status, 'cancelled');
+  assert.equal(state.history.filter(entry => entry.phase === 'execution').length, 1);
+  assert.equal(state.history[0].stale, true);
+});
+
+test('guidance arriving during final status display prevents completion', async t => {
+  const root = await temp(t);
+  await mkdir(join(root, 'target'));
+  await writeFile(join(root, 'settings.json'), JSON.stringify({ target: './target' }));
+  const input = new PassThrough();
+  let finalStage = false, injected = false;
+  const output = new Writable({ write(chunk, encoding, callback) {
+    if (finalStage && chunk.toString().startsWith('# ') && !injected) {
+      injected = true;
+      input.write('Change acceptance criteria before completion\n');
+    }
+    callback();
+  } });
+  const good = { status: 'completed', summary: 'done', artifacts: [], checks: [], issues: [], decision: 'none', specification: '' };
+  const running = main({ root, args: [], input, output, runnerFactory: () => async (role, context) => {
+    if (context.phase === 'planning') {
+      input.write('/run\n');
+      return { ...good, decision: 'ready', specification: '# Original' };
+    }
+    if (context.phase === 'consultation') {
+      assert.match(context.reason.userGuidance, /Change acceptance criteria/);
+      input.write('/quit\n');
+      return { ...good, decision: 'clarify' };
+    }
+    if (role === 'leader') {
+      finalStage = true;
+      input.write('/status\n');
+    }
+    return { ...good, checks: role === 'tester' ? ['test: passed'] : [], decision: role === 'leader' ? 'complete' : 'none' };
+  } });
+  input.write('Build feature\n');
+  const state = await running;
+  input.end();
+  assert.equal(injected, true);
+  assert.equal(state.status, 'cancelled');
+  assert.equal(state.history.filter(entry => entry.stale).length, 4);
+});

@@ -12,6 +12,7 @@ import { saveDraft, approveSpecification } from './specification.mjs';
 import { createTerminalUI } from './terminal-ui.mjs';
 import { renderReport } from './reporting.mjs';
 import { createTask } from './task.mjs';
+import { createInputQueue } from './input-queue.mjs';
 
 export async function main({ args = process.argv.slice(2), root = fileURLToPath(new URL('../', import.meta.url)), input = stdin, output = stdout, runnerFactory = createCodexRunner } = {}) {
   const ui = createTerminalUI(output);
@@ -41,7 +42,7 @@ export async function main({ args = process.argv.slice(2), root = fileURLToPath(
   };
   let terminal;
   try {
-    let specification, run, onConsult;
+    let specification, run, onConsult, readSteering, lines;
     if (demo) {
       ui.log('DEMO: AI・実装・実テストは呼び出しません。');
       specification = 'DEMO fixture: implement → test → review → revise → complete';
@@ -51,12 +52,35 @@ export async function main({ args = process.argv.slice(2), root = fileURLToPath(
     } else {
       const actualRun = runnerFactory({ target, runDir, timeoutMs: config.timeoutMs, roles: config.roles, onActivity: ui.activity });
       run = async (role, context) => {
+        lines?.setExecuting(context.phase === 'execution');
         ui.start(role, config.roles[role]?.model);
         try { return await actualRun(role, context); }
         finally { ui.stop(); }
       };
       terminal = createInterface({ input, output, terminal: Boolean(output.isTTY) });
-      const lines = terminal[Symbol.asyncIterator]();
+      lines = createInputQueue(terminal);
+      readSteering = async ({ specification: accepted }) => {
+        const messages = [];
+        let cancel = false;
+        const edited = (await readFile(specPath, 'utf8')).trim();
+        let pending;
+        while ((pending = lines.takeSteering()).length) {
+          for (const line of pending) {
+            const message = line.trim();
+            if (!message) continue;
+            if (message === '/quit') { cancel = true; continue; }
+            if (message === '/spec') { ui.log(await readFile(specPath, 'utf8')); continue; }
+            if (message === '/status') { ui.log(await readFile(join(runDir, 'status.md'), 'utf8')); continue; }
+            if (message.startsWith('/')) { ui.log('leader> 実行中は追加指示、/spec、/status、/quitを受け付けます。再開は相談後に/runしてください。'); continue; }
+            messages.push(message);
+            conversation.push({ role: 'user', phase: 'steering', content: message });
+          }
+        }
+        if (edited !== accepted) messages.push('仕様MDが編集されました。保存済みの仕様案を確認してください。');
+        if (!messages.length && !cancel) return null;
+        await writeFile(join(runDir, 'conversation.json'), JSON.stringify(conversation, null, 2));
+        return { action: cancel ? 'cancel' : 'consult', guidance: messages.join('\n'), currentSpecification: edited };
+      };
       const conversation = [];
       let ready = false, revision = 0;
       await savePlanning();
@@ -76,7 +100,7 @@ export async function main({ args = process.argv.slice(2), root = fileURLToPath(
             if (!ready) { ui.log('leader> 先に仕様を整理してください。'); continue; }
             try { specification = await approveSpecification(runDir, specPath); }
             catch (error) { ui.log(`leader> ${error.message}`); continue; }
-            ui.log('\nleader> 保存済みの仕様を確定しました。実装 → テスト → レビューを開始します。');
+            ui.log('\nleader> 保存済みの仕様を確定しました。実装 → テスト → レビューを開始します。\n実行中の追加指示や/quitは、現在の工程終了後に反映します。');
             break;
           }
           if (!message) continue;
@@ -105,7 +129,8 @@ export async function main({ args = process.argv.slice(2), root = fileURLToPath(
           if (ready) ui.log('leader> 仕様案を確認し、準備ができたら/runしてください。');
       }
       onConsult = async ({ blockedRole, reason, leader, specification: accepted, askLeader }) => {
-        const answers = [], consultationConversation = [];
+        lines.setExecuting(false);
+        const answers = reason.userGuidance ? [reason.userGuidance] : [], consultationConversation = [];
         const show = async response => {
           ui.log(`\nleader> ${response.summary}`);
           if (response.issues.length) ui.log(response.issues.map(issue => `- ${issue}`).join('\n'));
@@ -128,6 +153,7 @@ export async function main({ args = process.argv.slice(2), root = fileURLToPath(
           if (!message) continue;
           if (message === '/spec') { ui.log(await readFile(specPath, 'utf8')); continue; }
           if (message === '/retry') {
+            if (reason.requireRestart) { ui.log('leader> 途中指示で旧条件の結果は無効です。/runで仕様を確定して実装から再実行してください。'); continue; }
             const edited = (await readFile(specPath, 'utf8')).trim();
             if (edited !== accepted) { ui.log('leader> 仕様案に変更があります。/runで確定して実装から再実行してください。'); continue; }
             return { action: 'retry', guidance: answers.join('\n'), specification: accepted };
@@ -147,7 +173,7 @@ export async function main({ args = process.argv.slice(2), root = fileURLToPath(
         }
       };
     }
-    const state = await orchestrate({ taskName, specification, run, runDir, maxRounds: config.maxRounds, stages: config.stages, progress: ui.log, onConsult });
+    const state = await orchestrate({ taskName, specification, run, runDir, maxRounds: config.maxRounds, stages: config.stages, progress: ui.log, onConsult, readSteering });
     ui.finish(state, runDir);
     return state;
   } catch (error) {

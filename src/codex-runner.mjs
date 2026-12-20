@@ -8,6 +8,8 @@ import { findCodexExecutable } from './executable.mjs';
 export function createCodexRunner({ target, runDir, timeoutMs = 600000, executable, roles = {}, spawnProcess = spawn, onActivity = () => {} }) {
   let sequence = 0;
   let resolvedExecutable;
+  const previousAttempts = new Map();
+  const resultReferences = new WeakMap();
   return async function run(role, context) {
     if (!/^[a-z][a-z0-9_-]*$/.test(role)) throw new Error('Invalid role name');
     resolvedExecutable ??= await findCodexExecutable({ explicit: executable });
@@ -19,7 +21,16 @@ export function createCodexRunner({ target, runDir, timeoutMs = 600000, executab
     const instruction = await readFile(new URL(`../roles/${role}.md`, import.meta.url), 'utf8');
     const skills = settings.skills ?? [];
     const skillInstruction = skills.length ? `\n使用する既存スキル: ${skills.map(skill => `$${skill}`).join(', ')}。利用可能一覧で名前と場所を確認し、各SKILL.mdを読んで手順に従う。見つからない・実行できない場合はblockedで報告する。スキルによる外部変更や権限拡大も共通制約に従う。` : '';
-    const prompt = `${instruction}\n\n共通制約: サブエージェントを起動しない。commit/push、公開、外部サービスへの変更、依存関係のインストール、対象ディレクトリ外の変更は禁止。必要ならblockedで報告する。仕様の変更は提案に留める。テスト結果は実行した事実のみを記載する。適用範囲のAGENTS.mdと、その参照ファイルを確認し従う。${skillInstruction}\n\n入力(JSON):\n${JSON.stringify(context, null, 2)}`;
+    const inputPath = join(callDir, 'input.json');
+    const previousAttempt = previousAttempts.get(`${role}:${context.phase ?? 'execution'}`) ?? null;
+    const fileInput = { ...context, previousAttempt };
+    if (context.specification) {
+      fileInput.specificationPath = join(callDir, 'specification.md');
+      await writeFile(fileInput.specificationPath, context.specification);
+      delete fileInput.specification;
+    }
+    await writeFile(inputPath, JSON.stringify(fileInput, (key, value) => value && typeof value === 'object' && resultReferences.has(value) ? resultReferences.get(value) : value, 2));
+    const prompt = `${instruction}\n\n共通制約: サブエージェントを起動しない。commit/push、公開、外部サービスへの変更、依存関係のインストール、対象ディレクトリ外の変更は禁止。必要ならblockedで報告する。仕様の変更は提案に留める。テスト結果は実行した事実のみを記載する。適用範囲のAGENTS.mdと、その参照ファイルを確認し従う。${skillInstruction}\n\n入力ファイル: ${inputPath}\n最初に入力ファイルを読む。参照先の報告も必要に応じて読む。previousAttemptがあれば、同じ役割の前回報告を読み、今回の指摘に対応する。別プロセスであり会話の継続は保証されない。旧版・無効の結果は修正の参考資料に限り、現行仕様の完了証拠として使わない。最終応答は指定JSON形式で返す。`;
     await writeFile(schemaPath, JSON.stringify(resultSchema, null, 2));
     await writeFile(join(callDir, 'prompt.txt'), prompt);
     const args = ['exec', '--ephemeral', '--no-subagents', '--cd', target,
@@ -82,6 +93,11 @@ export function createCodexRunner({ target, runDir, timeoutMs = 600000, executab
         child.stdin.end(prompt);
       });
       const result = validateResult(JSON.parse(await readFile(resultPath, 'utf8')));
+      const reportPath = join(callDir, 'report.md');
+      await writeFile(reportPath, [`# ${role}: ${result.status}`, '', result.summary, '', ...[['成果物', result.artifacts], ['確認結果', result.checks], ['指摘', result.issues]].flatMap(([title, values]) => [`## ${title}`, '', ...values.map(value => `- ${value}`), ''])].join('\n'));
+      const reference = { resultPath, reportPath, revision: context.revision ?? null, status: result.status, summary: result.summary };
+      previousAttempts.set(`${role}:${context.phase ?? 'execution'}`, reference);
+      resultReferences.set(result, reference);
       activity('finished', `応答取得: ${result.status}`);
       return result;
     } catch (error) {

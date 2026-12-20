@@ -47,6 +47,7 @@ npm start -- --name "movement"
 - [設定・カスタマイズ](docs/configuration.md)：パス、モデル、AI追加、既存スキル
 - [仕様・内部構成](docs/architecture.md)：役割、処理の流れ、完了条件、ログ構造
 - [トラブルシューティング](docs/troubleshooting.md)：CLIの検出、Node.js、実行環境
+- [サブエージェント版スキル](docs/subagent-skill.md)：既存CLIとは別の最小ワークフロー
 
 ## TODO
 

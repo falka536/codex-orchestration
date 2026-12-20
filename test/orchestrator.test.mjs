@@ -105,3 +105,42 @@ test('cycle limit asks the user before any additional work', async t => {
   assert.equal(state.status, 'cancelled');
   assert.equal(state.history.filter(entry => entry.role === 'worker').length, 1);
 });
+
+test('mid-run guidance invalidates a completed candidate before the completion gate', async t => {
+  const calls = [];
+  let steered = false;
+  const state = await execute(t, async (role, context) => {
+    calls.push(`${role}:${context.phase}:${context.revision}`);
+    if (context.phase === 'consultation') {
+      assert.deepEqual(context.results, {});
+      assert.equal(context.currentSpecification, 'Changed draft');
+    }
+    if (context.revision === 1) {
+      assert.equal(context.specification, 'Changed criteria');
+      assert.equal(context.feedback.userGuidance, 'New requirement');
+    }
+    return ok(role);
+  }, {
+    readSteering: async ({ state }) => {
+      if (state.stage === 'leader' && !steered) { steered = true; return { action: 'consult', guidance: 'New requirement', currentSpecification: 'Changed draft' }; }
+      return null;
+    },
+    onConsult: async ({ state, reason }) => {
+      assert.equal(reason.requireRestart, true);
+      assert.equal(state.history.filter(entry => entry.stale).length, 4);
+      return { action: 'restart', specification: 'Changed criteria', guidance: 'New requirement' };
+    }
+  });
+  assert.equal(state.status, 'completed');
+  assert.equal(state.revision, 1);
+  assert.equal(calls.filter(call => call === 'worker:execution:1').length, 1);
+  assert.equal(state.history.filter(entry => !entry.stale && entry.phase === 'execution').length, 4);
+});
+
+test('mid-run cancellation cannot proceed to the next stage', async t => {
+  const calls = [];
+  const state = await execute(t, async role => { calls.push(role); return ok(role); }, { readSteering: async () => ({ action: 'cancel' }) });
+  assert.equal(state.status, 'cancelled');
+  assert.deepEqual(calls, ['worker']);
+  assert.equal(state.history[0].stale, true);
+});

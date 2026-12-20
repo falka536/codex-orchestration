@@ -49,7 +49,7 @@ test('role-specific models and reasoning reach the CLI without a shell', async t
   assert.deepEqual((await readdir(join(runDir, 'leader'))).sort(), ['01', '03']);
   for (const [role, number] of [['leader', '01'], ['tester', '02'], ['leader', '03']]) {
     const callDir = join(runDir, role, number);
-    assert.deepEqual((await readdir(callDir)).sort(), ['activity.json', 'events.jsonl', 'invocation.json', 'prompt.txt', 'result.json', 'schema.json', 'stderr.log']);
+    assert.deepEqual((await readdir(callDir)).sort(), ['activity.json', 'events.jsonl', 'input.json', 'invocation.json', 'prompt.txt', 'report.md', 'result.json', 'schema.json', 'stderr.log']);
     assert.equal(JSON.parse(await readFile(join(callDir, 'result.json'), 'utf8')).status, 'completed');
     assert.equal(JSON.parse(await readFile(join(callDir, 'events.jsonl'), 'utf8')).type, 'thread.started');
     assert.equal(await readFile(join(callDir, 'stderr.log'), 'utf8'), 'fixture diagnostic\n');
@@ -59,4 +59,31 @@ test('role-specific models and reasoning reach the CLI without a shell', async t
   assert.equal(invocation.phase, 'execution');
   assert.equal(invocation.round, 1);
   assert.deepEqual(invocation.args, calls[2].args);
+});
+
+test('handoffs reference specification and reports, and restore the previous role attempt', async t => {
+  const runDir = await mkdtemp(join(tmpdir(), 'codex-handoff-'));
+  t.after(() => rm(runDir, { recursive: true, force: true }));
+  const result = { status: 'completed', summary: 'short summary', artifacts: ['src/example.js'], checks: ['detailed-evidence'], issues: [], decision: 'none', specification: '' };
+  const run = createCodexRunner({ target: runDir, runDir, executable: process.execPath,
+    spawnProcess: (exe, args) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
+      child.stdin.end = () => { writeFile(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result)).then(() => child.emit('close', 0), error => child.emit('error', error)); };
+      return child;
+    }
+  });
+  const first = await run('worker', { phase: 'execution', specification: 'Original criteria', revision: 0 });
+  await run('tester', { phase: 'execution', specification: 'Original criteria', revision: 0, results: { worker: first } });
+  await run('worker', { phase: 'execution', specification: 'New criteria', revision: 1, feedback: { results: { worker: first }, userGuidance: 'Fix boundary' } });
+  const testerInput = JSON.parse(await readFile(join(runDir, 'tester', '02', 'input.json'), 'utf8'));
+  assert.equal(testerInput.results.worker.checks, undefined);
+  assert.deepEqual(JSON.parse(await readFile(testerInput.results.worker.resultPath, 'utf8')), first);
+  const repairInput = JSON.parse(await readFile(join(runDir, 'worker', '03', 'input.json'), 'utf8'));
+  assert.equal(repairInput.previousAttempt.revision, 0);
+  assert.equal(repairInput.previousAttempt.resultPath, join(runDir, 'worker', '01', 'result.json'));
+  assert.equal(await readFile(repairInput.specificationPath, 'utf8'), 'New criteria');
+  assert.equal(repairInput.feedback.userGuidance, 'Fix boundary');
+  assert.match(await readFile(repairInput.previousAttempt.reportPath, 'utf8'), /detailed-evidence/);
+  assert.doesNotMatch(await readFile(join(runDir, 'worker', '03', 'prompt.txt'), 'utf8'), /Original criteria|detailed-evidence/);
 });
