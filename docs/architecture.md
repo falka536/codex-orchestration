@@ -43,7 +43,7 @@ flowchart TD
 
 ## Codexとの接続
 
-`codex exec --ephemeral`を呼び出し、役割の指示と入力JSONをstdinで渡します。
+`codex exec --ephemeral`を呼び出し、役割の指示と入力JSONファイルの参照先をstdinで渡します。
 サブエージェントは使わず、各呼び出しは独立したCLIセッションです。
 同じ役割が常駐する方式ではなく、会話・仕様・前工程の報告・ユーザーの回答をプログラムが渡し直します。
 stdinには役割の指示と`input.json`のパスを渡します。入力中の担当報告は、同じrunnerが受け取った結果については要約と`result.json`・`report.md`のパスへ置き換えます。確定仕様も呼び出し単位の`specification.md`へ保存し、パスで渡します。

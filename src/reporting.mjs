@@ -8,7 +8,7 @@ export function renderReport(state) {
     lines.push('## 工程の状況', '', '| 担当 | 状態 |', '|---|---|');
     for (const role of state.stages) {
       const latest = [...(state.history ?? [])].reverse().find(entry => !entry.stale && entry.role === role && entry.round === state.round && (entry.revision ?? 0) === (state.revision ?? 0) && entry.phase !== 'consultation');
-      const label = state.status === 'waiting' && role === 'leader' ? '相談・入力待ち' : latest ? statusLabel(latest.result.status) : state.status === 'running' && state.stage === role ? '実行中' : '未実行';
+      const label = state.status === 'waiting' && role === 'leader' ? '相談・入力待ち' : state.status === 'running' && state.stage === role ? '実行中' : latest ? statusLabel(latest.result.status) : '未実行';
       lines.push(`| ${role} | ${label} |`);
     }
     lines.push('');

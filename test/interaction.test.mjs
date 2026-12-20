@@ -54,6 +54,16 @@ test('report keeps blocker evidence and identifies unexecuted stages', () => {
   assert.match(text, /src\/main.ts/);
 });
 
+test('report shows the active retry instead of its previous result', () => {
+  const text = renderReport({ status: 'running', stage: 'worker', round: 1, revision: 0,
+    stages: ['worker', 'tester', 'reviewer', 'leader'],
+    history: [{ role: 'worker', phase: 'execution', round: 1, revision: 0,
+      result: { status: 'blocked', summary: 'Previous attempt', checks: [], issues: ['Tool unavailable'], artifacts: [] } }] });
+  assert.match(text, /worker \| 実行中/);
+  assert.match(text, /Tool unavailable/);
+  assert.match(text, /tester \| 未実行/);
+});
+
 test('blocked work returns to leader and waits for the user to quit', async t => {
   const root = await temp(t);
   await mkdir(join(root, 'target'));
