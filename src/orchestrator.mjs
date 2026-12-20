@@ -1,48 +1,109 @@
-import { writeFile } from 'node:fs/promises';
+import { appendFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateResult } from './contracts.mjs';
 import { validateConfig } from './config.mjs';
+import { renderReport, statusLabel } from './reporting.mjs';
 
-export async function orchestrate({ specification, run, runDir, maxRounds = 3, stages, progress = console.log }) {
+export async function orchestrate({ taskName, specification, run, runDir, maxRounds = 3, stages, progress = console.log, onConsult }) {
   const configuration = validateConfig({ maxRounds, ...(stages ? { stages } : {}) });
   if (!specification?.trim()) throw new Error('Specification is required');
-  if (!Number.isInteger(maxRounds) || maxRounds < 1) throw new Error('Invalid maxRounds');
-  let feedback = null;
-  const state = { status: 'running', round: 0, stage: null, specification, stages: configuration.stages, history: [] };
-  const save = () => writeFile(join(runDir, 'state.json'), JSON.stringify(state, null, 2));
+  let feedback = null, results = {}, index = 0;
+  const state = { taskName, status: 'running', round: 1, revision: 0, stage: null, specification, stages: configuration.stages, history: [] };
+  const save = async () => {
+    await writeFile(join(runDir, 'state.json'), JSON.stringify(state, null, 2));
+    await writeFile(join(runDir, 'status.md'), renderReport(state));
+  };
+  const record = event => appendFile(join(runDir, 'timeline.jsonl'), JSON.stringify({ time: new Date().toISOString(), ...event }) + '\n');
   const finish = async (status, summary) => {
-    state.status = status;
-    state.summary = summary;
+    state.status = status; state.summary = summary;
     await save();
-    await writeFile(join(runDir, 'final-report.md'), `# ${status}\n\n${summary}\n\nRounds: ${state.round}\n\nDetails: state.json and per-role logs.\n`);
+    await writeFile(join(runDir, 'final-report.md'), renderReport(state));
+    await record({ type: 'run_finished', status, summary, blockers: state.blockers ?? [] });
     return state;
   };
+  const executeRole = async (role, phase = 'execution', extra = {}) => {
+    state.stage = role; state.status = 'running'; state.summary = `${role}が${phase === 'consultation' ? '相談内容を整理' : '作業'}しています。`;
+    await save();
+    progress(`[${state.round}/${maxRounds}] ${role}${phase === 'consultation' ? '（相談）' : ''}`);
+    await record({ type: 'stage_started', round: state.round, role, phase });
+    let result;
+    try { result = validateResult(await run(role, { taskName, phase, specification, round: state.round, feedback, results, ...extra })); }
+    catch (error) {
+      result = { status: 'blocked', summary: `${role}の呼び出しに失敗しました。`, artifacts: [], checks: [], issues: [error.message], decision: role === 'leader' ? 'consult' : 'none', specification: '' };
+    }
+    state.history.push({ round: state.round, revision: state.revision, role, phase, result });
+    state.summary = `${role}: ${result.summary}`;
+    await save();
+    await record({ type: 'stage_finished', round: state.round, role, phase, result });
+    progress(`${role} → ${statusLabel(result.status)}: ${result.summary}`);
+    return result;
+  };
+  const consult = async (blockedRole, reason, initialLeader) => {
+    state.blockers = reason.issues.length ? reason.issues : [reason.summary];
+    const askLeader = async (extra = {}) => {
+      const response = await executeRole('leader', 'consultation', { blockedRole, reason, ...extra });
+      state.status = 'waiting'; state.stage = 'leader'; state.summary = response.summary;
+      await save();
+      return response;
+    };
+    const leader = initialLeader ?? await askLeader();
+    state.status = 'waiting'; state.stage = 'leader'; state.summary = leader.summary;
+    await save();
+    await record({ type: 'consultation_requested', round: state.round, blockedRole, blockers: state.blockers });
+    if (!onConsult) return null;
+    const resolution = await onConsult({ state, blockedRole, reason, leader, specification, askLeader });
+    if (!resolution || !['retry', 'restart', 'cancel'].includes(resolution.action)) throw new Error('相談への回答が不正です。');
+    await record({ type: 'user_resolution', round: state.round, blockedRole, ...resolution });
+    return resolution;
+  };
+  const resume = async (resolution, { restart = false } = {}) => {
+    const nextSpecification = resolution.specification ?? specification;
+    if (typeof nextSpecification !== 'string' || !nextSpecification.trim()) throw new Error('再開仕様が空です。');
+    feedback = { results, userGuidance: resolution.guidance ?? '', previousFeedback: feedback?.userGuidance ?? null };
+    if (restart || resolution.action === 'restart' || nextSpecification !== specification) {
+      specification = nextSpecification; state.specification = specification; state.revision++;
+      results = {}; index = 0;
+      progress('leader> 確定した仕様と回答を引き継ぎ、実装から再実行します。');
+    } else progress(`leader> 回答を引き継ぎ、${configuration.stages[index]}を再実行します。`);
+    state.blockers = []; state.status = 'running';
+    await save();
+  };
   try {
-    for (let round = 1; round <= maxRounds; round++) {
-      state.round = round;
-      const results = {};
-      for (const role of configuration.stages) {
-        state.stage = role;
-        await save();
-        progress(`[${round}/${maxRounds}] ${role}`);
-        const result = validateResult(await run(role, { phase: 'execution', specification, round, feedback, results }));
+    while (true) {
+      if (index < configuration.stages.length) {
+        const role = configuration.stages[index];
+        const result = await executeRole(role);
         results[role] = result;
-        state.history.push({ round, role, result });
-        await save();
-        if (result.status === 'blocked') return finish('consult', `${role}: ${result.summary}`);
+        if (result.status === 'blocked' || (role === 'leader' && result.decision === 'consult')) {
+          const resolution = await consult(role, result, role === 'leader' ? result : undefined);
+          if (!resolution) return finish('consult', state.summary);
+          if (resolution.action === 'cancel') return finish('cancelled', '相談中にユーザーが終了しました。');
+          await resume(resolution);
+          continue;
+        }
+        index++;
+        continue;
       }
       const decision = results.leader.decision;
       const gatesPass = configuration.stages.every(role => results[role].status === 'completed')
         && results.tester.checks.length > 0 && results.reviewer.issues.length === 0;
-      if (decision === 'complete' && gatesPass && results.leader.status === 'completed') {
-        return finish('completed', results.leader.summary);
-      }
-      if (decision === 'consult') return finish('consult', results.leader.summary);
+      await record({ type: 'leader_decision', round: state.round, decision, gatesPass });
+      if (decision === 'complete' && gatesPass) return finish('completed', results.leader.summary);
       if (!['complete', 'revise'].includes(decision)) throw new Error(`Unexpected execution decision: ${decision}`);
       feedback = { results, gateRejected: decision === 'complete' && !gatesPass };
+      if (state.round >= maxRounds) {
+        const reason = { ...results.leader, issues: ['自動修正サイクルの上限に到達しました。続行にはユーザーの判断が必要です。'] };
+        const resolution = await consult('leader', reason);
+        if (!resolution) return finish('consult', state.summary);
+        if (resolution.action === 'cancel') return finish('cancelled', 'サイクル上限の相談でユーザーが終了しました。');
+        await resume(resolution, { restart: true });
+      } else {
+        progress('leader> 完了条件を満たしていないため、結果を引き継いで次のサイクルへ進みます。');
+        state.round++; index = 0; results = {};
+      }
     }
-    return finish('consult', '修正サイクルの上限に到達しました。履歴を確認して判断してください。');
   } catch (error) {
+    state.blockers = [error.message];
     await finish('failed', error.message);
     throw error;
   }

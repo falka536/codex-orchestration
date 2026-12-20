@@ -1,0 +1,4 @@
+{
+  "target": "../your-project",
+  "config": "config.json"
+}

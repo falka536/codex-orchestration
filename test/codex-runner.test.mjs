@@ -17,6 +17,9 @@ test('role-specific models and reasoning reach the CLI without a shell', async t
     child.stderr = new EventEmitter();
     child.stdin = new EventEmitter();
     child.stdin.end = () => {
+      child.stdout.emit('data', '{"type":"thread.');
+      child.stdout.emit('data', 'started","thread_id":"test"}\n');
+      child.stderr.emit('data', 'fixture diagnostic\n');
       const result = { status: 'completed', summary: 'fixture response', artifacts: [], checks: [], issues: [], decision: 'none', specification: '' };
       writeFile(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result))
         .then(() => child.emit('close', 0), error => child.emit('error', error));
@@ -46,8 +49,10 @@ test('role-specific models and reasoning reach the CLI without a shell', async t
   assert.deepEqual((await readdir(join(runDir, 'leader'))).sort(), ['01', '03']);
   for (const [role, number] of [['leader', '01'], ['tester', '02'], ['leader', '03']]) {
     const callDir = join(runDir, role, number);
-    assert.deepEqual((await readdir(callDir)).sort(), ['events.jsonl', 'invocation.json', 'prompt.txt', 'result.json', 'schema.json', 'stderr.log']);
+    assert.deepEqual((await readdir(callDir)).sort(), ['activity.json', 'events.jsonl', 'invocation.json', 'prompt.txt', 'result.json', 'schema.json', 'stderr.log']);
     assert.equal(JSON.parse(await readFile(join(callDir, 'result.json'), 'utf8')).status, 'completed');
+    assert.equal(JSON.parse(await readFile(join(callDir, 'events.jsonl'), 'utf8')).type, 'thread.started');
+    assert.equal(await readFile(join(callDir, 'stderr.log'), 'utf8'), 'fixture diagnostic\n');
   }
   const invocation = JSON.parse(await readFile(join(runDir, 'leader', '03', 'invocation.json'), 'utf8'));
   assert.equal(invocation.requestedModel, 'leader-model');

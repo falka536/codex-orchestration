@@ -32,6 +32,6 @@ test('additional stage participates in completion gate', async t => {
     calls.push(role);
     return { status: role === 'verifier' ? 'needs_changes' : 'completed', summary: 'test', artifacts: [], checks: role === 'tester' ? ['passed'] : [], issues: [], decision: role === 'leader' ? 'complete' : 'none', specification: '' };
   } });
-  assert.deepEqual(calls, stages);
+  assert.deepEqual(calls, [...stages, 'leader']);
   assert.equal(state.status, 'consult');
 });

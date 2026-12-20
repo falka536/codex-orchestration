@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resultSchema, validateResult } from './contracts.mjs';
 import { findCodexExecutable } from './executable.mjs';
 
 // CLI transport only. The orchestrator does not depend on Codex event formats.
-export function createCodexRunner({ target, runDir, timeoutMs = 600000, executable, roles = {}, spawnProcess = spawn }) {
+export function createCodexRunner({ target, runDir, timeoutMs = 600000, executable, roles = {}, spawnProcess = spawn, onActivity = () => {} }) {
   let sequence = 0;
   let resolvedExecutable;
   return async function run(role, context) {
@@ -34,7 +34,33 @@ export function createCodexRunner({ target, runDir, timeoutMs = 600000, executab
       requestedReasoningEffort: settings.reasoningEffort ?? null,
       executable: resolvedExecutable, args
     }, null, 2));
-    let stdout = '', stderr = '';
+    const eventPath = join(callDir, 'events.jsonl');
+    const stderrPath = join(callDir, 'stderr.log');
+    await writeFile(eventPath, '');
+    await writeFile(stderrPath, '');
+    let writes = Promise.resolve(), logError, buffer = '';
+    const queue = task => { writes = writes.then(task).catch(error => { logError ??= error; }); };
+    const activity = (type, message) => {
+      const value = { role, sequence, type, message, receivedAt: new Date().toISOString() };
+      queue(() => writeFile(join(callDir, 'activity.json'), JSON.stringify(value, null, 2)));
+      onActivity(value);
+    };
+    const receive = data => {
+      queue(() => appendFile(eventPath, data));
+      buffer += data.toString();
+      let boundary;
+      while ((boundary = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 1);
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        let message = ({ 'thread.started': '接続済み', 'turn.started': '応答処理中', 'turn.completed': '応答完了', 'turn.failed': 'エラー応答' })[event.type];
+        if (event.item?.type === 'command_execution') message = `${event.type === 'item.started' ? 'コマンド実行中' : 'コマンド終了'}: ${(event.item.command ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 90)}`;
+        else if (event.item?.type === 'mcp_tool_call') message = `ツール: ${event.item.server}.${event.item.tool}`;
+        else if (event.item?.type === 'agent_message') message = '担当からのメッセージを受信';
+        activity(event.type, message ?? 'CLIイベントを受信');
+      }
+    };
+    activity('starting', 'CLIの応答待ち');
     try {
       await new Promise((resolve, reject) => {
         const child = spawnProcess(resolvedExecutable, args, { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -43,8 +69,8 @@ export function createCodexRunner({ target, runDir, timeoutMs = 600000, executab
           timedOut = true;
           child.kill();
         }, timeoutMs);
-        child.stdout.on('data', data => { stdout += data; });
-        child.stderr.on('data', data => { stderr += data; });
+        child.stdout.on('data', receive);
+        child.stderr.on('data', data => { queue(() => appendFile(stderrPath, data)); activity('stderr', 'CLI診断出力を受信'); });
         child.stdin.on('error', () => {});
         child.once('error', error => { clearTimeout(timer); reject(error); });
         child.once('close', code => {
@@ -55,10 +81,16 @@ export function createCodexRunner({ target, runDir, timeoutMs = 600000, executab
         });
         child.stdin.end(prompt);
       });
-      return validateResult(JSON.parse(await readFile(resultPath, 'utf8')));
+      const result = validateResult(JSON.parse(await readFile(resultPath, 'utf8')));
+      activity('finished', `応答取得: ${result.status}`);
+      return result;
+    } catch (error) {
+      activity('failed', error.message);
+      queue(() => appendFile(stderrPath, '\n' + error.message + '\n'));
+      throw error;
     } finally {
-      await writeFile(join(callDir, 'events.jsonl'), stdout);
-      await writeFile(join(callDir, 'stderr.log'), stderr);
+      await writes;
+      if (logError) throw logError;
     }
   };
 }

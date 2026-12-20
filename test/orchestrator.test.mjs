@@ -40,18 +40,68 @@ test('missing test evidence or review issues cannot pass', async t => {
   }
 });
 
-test('blocked stage stops downstream work', async t => {
+test('blocked stage returns to leader before exiting without an interactive handler', async t => {
   const calls = [];
-  const state = await execute(t, async role => { calls.push(role); return { ...ok(role), status: 'blocked' }; });
+  const state = await execute(t, async role => { calls.push(role); return { ...ok(role), status: 'blocked', issues: ['Browser host unavailable'] }; });
   assert.equal(state.status, 'consult');
-  assert.deepEqual(calls, ['worker']);
+  assert.deepEqual(state.blockers, ['Browser host unavailable']);
+  assert.deepEqual(calls, ['worker', 'leader']);
 });
 
-test('transport failure and malformed output persist failed state', async t => {
+test('transport failure and malformed output are reported to leader for consultation', async t => {
   for (const run of [async () => { throw new Error('connection failed'); }, async () => ({ status: 'completed' })]) {
     const runDir = await mkdtemp(join(tmpdir(), 'codex-orchestrator-test-'));
     t.after(() => rm(runDir, { recursive: true, force: true }));
-    await assert.rejects(orchestrate({ specification: 'test', run, runDir, progress() {} }));
-    assert.equal(JSON.parse(await readFile(join(runDir, 'state.json'), 'utf8')).status, 'failed');
+    const state = await orchestrate({ specification: 'test', run, runDir, progress() {} });
+    assert.equal(state.status, 'consult');
+    assert.equal(state.history[0].result.status, 'blocked');
+    assert.equal(state.history[1].role, 'leader');
+    assert.equal(state.history[1].phase, 'consultation');
   }
+});
+
+test('user retry resumes the blocked role and passes the answer without skipping tests', async t => {
+  const calls = [];
+  let attempts = 0;
+  const state = await execute(t, async (role, context) => {
+    calls.push(role);
+    if (role === 'worker' && ++attempts === 1) return { ...ok(role), status: 'blocked', issues: ['Tool unavailable'] };
+    if (role === 'worker') assert.equal(context.feedback.userGuidance, 'Environment repaired');
+    return ok(role);
+  }, { onConsult: async ({ state, blockedRole }) => {
+    assert.equal(state.status, 'waiting');
+    assert.equal(blockedRole, 'worker');
+    return { action: 'retry', guidance: 'Environment repaired' };
+  } });
+  assert.equal(state.status, 'completed');
+  assert.deepEqual(calls, ['worker', 'leader', 'worker', 'tester', 'reviewer', 'leader']);
+  assert.deepEqual(state.blockers, []);
+});
+
+test('approved specification change invalidates earlier stage results and restarts from worker', async t => {
+  const calls = [];
+  let testerCalls = 0;
+  const state = await execute(t, async (role, context) => {
+    calls.push(role);
+    if (role === 'tester' && ++testerCalls === 1) return { ...ok(role), status: 'blocked', issues: ['Clarify criteria'] };
+    if (calls.length > 3) assert.equal(context.specification, 'Updated criteria');
+    return ok(role);
+  }, { onConsult: async () => ({ action: 'restart', specification: 'Updated criteria', guidance: 'Approved change' }) });
+  assert.equal(state.status, 'completed');
+  assert.equal(state.revision, 1);
+  assert.equal(state.specification, 'Updated criteria');
+  assert.deepEqual(calls, ['worker', 'tester', 'leader', 'worker', 'tester', 'reviewer', 'leader']);
+});
+
+test('cycle limit asks the user before any additional work', async t => {
+  const state = await execute(t, async role => ({ ...ok(role), ...(role === 'reviewer' ? { status: 'needs_changes', issues: ['fix'] } : {}) }), {
+    maxRounds: 1,
+    onConsult: async ({ state }) => {
+      assert.equal(state.status, 'waiting');
+      assert.match(state.blockers[0], /上限/);
+      return { action: 'cancel' };
+    }
+  });
+  assert.equal(state.status, 'cancelled');
+  assert.equal(state.history.filter(entry => entry.role === 'worker').length, 1);
 });
