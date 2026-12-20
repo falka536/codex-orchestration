@@ -42,8 +42,10 @@ export function createCodexRunner({ target, runDir, timeoutMs = 600000, executab
     const prompt = `${instruction}\n\n共通制約: サブエージェントを起動しない。commit/push、公開、外部サービスへの変更、依存関係のインストール、対象ディレクトリ外の変更は禁止。必要ならblockedで報告する。仕様の変更は提案に留める。テスト結果は実行した事実のみを記載する。適用範囲のAGENTS.mdと、その参照ファイルを確認し従う。${skillInstruction}\n\n入力ファイル: ${inputPath}\n最初に入力ファイルを読む。参照先の報告も必要に応じて読む。previousAttemptがあれば、同じ役割の前回報告を読み、今回の指摘に対応する。${continuity}\n実行許可と工程はexecutionControlで管理する。相談中の待機・再開手順はsummaryに書き、製品仕様に混ぜない。ユーザー担当と合意済みの未実施の手動確認はmanualChecksへ分離し、自動確認が成功した場合はそれだけを理由にblockedやneeds_changesにしない。自動テストの不足・失敗や実行環境障害をmanualChecksに移して成功扱いしない。旧版・無効の結果は修正の参考資料に限り、現行仕様の完了証拠として使わない。最終応答は指定JSON形式で返す。`;
     await writeFile(schemaPath, JSON.stringify(resultSchema, null, 2));
     await writeFile(join(callDir, 'prompt.txt'), prompt);
-    const args = ['exec', '--no-subagents', '--cd', target,
+    const args = ['exec', '--cd', target,
       '--sandbox', settings.sandbox ?? (['worker', 'tester'].includes(role) ? 'workspace-write' : 'read-only')];
+    // Resume inherits this choice; the CLI rejects the flag on an existing session.
+    if (!resumedSessionId) args.splice(1, 0, '--no-subagents');
     if (!isLeader) args.splice(1, 0, '--ephemeral');
     if (settings.profile) args.splice(1, 0, '--profile', settings.profile);
     if (settings.model) args.splice(1, 0, '--model', settings.model);

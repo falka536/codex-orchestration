@@ -87,12 +87,13 @@ test('leader resumes the same conversation across planning, consultation and exe
   for (const phase of ['planning', 'consultation', 'execution']) await run('leader', { phase, specification: '# Current requirements', revision: 2 });
   assert.equal(calls[0].includes('resume'), false);
   for (const args of calls.slice(1)) assert.equal(args[args.indexOf('resume') + 1], 'leader-conversation');
-  for (const args of calls) {
+  for (const [index, args] of calls.entries()) {
     assert.equal(args.includes('--ephemeral'), false);
     assert.equal(args.includes('--last'), false);
     assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');
     assert.equal(args[args.indexOf('--model') + 1], 'leader-model');
-    assert.ok(args.includes('--no-subagents') && args.includes('--output-schema'));
+    assert.equal(args.includes('--no-subagents'), index === 0);
+    assert.ok(args.includes('--output-schema'));
   }
   const session = JSON.parse(await readFile(join(runDir, 'leader-session.json'), 'utf8'));
   assert.equal(session.threadId, 'leader-conversation');
@@ -125,6 +126,42 @@ test('leader resume failure never falls back to a new conversation', async t => 
   await assert.rejects(run('leader', { phase: 'consultation' }), /exited with code 1/);
   assert.equal(calls.length, 3);
   for (const args of calls.slice(1)) assert.equal(args[args.indexOf('resume') + 1], 'original-leader');
+});
+
+test('leader resume excludes fresh-exec-only subagent flags rejected by the CLI', async t => {
+  const runDir = await mkdtemp(join(tmpdir(), 'codex-resume-arguments-'));
+  t.after(() => rm(runDir, { recursive: true, force: true }));
+  const calls = [];
+  const result = { status: 'completed', summary: 'done', artifacts: [], checks: [], issues: [], decision: 'complete', specification: '', specificationEdits: [], manualChecks: [] };
+  const run = createCodexRunner({ target: runDir, runDir, executable: process.execPath, spawnProcess: (exe, args) => {
+    calls.push(args);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
+    child.stdin.end = () => {
+      // Reproduce the installed CLI's validation before it contacts the model.
+      if (args.includes('resume') && (args.includes('--subagents') || args.includes('--no-subagents'))) {
+        child.stderr.emit('data', 'Error: --subagents and --no-subagents require a fresh local exec prompt\n');
+        child.emit('close', 1);
+        return;
+      }
+      child.stdout.emit('data', '{"type":"thread.started","thread_id":"continued-leader"}\n');
+      writeFile(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result)).then(() => child.emit('close', 0));
+    };
+    return child;
+  } });
+  await run('leader', { phase: 'planning' });
+  await run('leader', { phase: 'execution' });
+  await run('leader', { phase: 'consultation' });
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].includes('--no-subagents'));
+  for (const args of calls.slice(1)) {
+    assert.equal(args[args.indexOf('resume') + 1], 'continued-leader');
+    assert.equal(args.includes('--subagents'), false);
+    assert.equal(args.includes('--no-subagents'), false);
+    assert.equal(args.includes('--ephemeral'), false);
+    assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');
+    assert.ok(args.includes('--output-schema'));
+  }
 });
 
 test('missing or changed leader conversation ids stop without creating another session', async t => {

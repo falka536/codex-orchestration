@@ -47,6 +47,7 @@ flowchart TD
 worker・tester・reviewer等は`codex exec --ephemeral`で独立した会話を起動します。
 leaderは初回を`--ephemeral`なしで起動し、JSONLの`thread.started`から会話IDを取得します。同じ作業のplanning・consultation・executionは、そのIDを明示した`codex exec resume`で継続します。各回のプロセスは終了し、leaderの会話が継続する構成です。
 会話IDを受信できない場合や再開エラーは続行不能にします。別IDの会話や`--last`へ自動で切り替えません。再開時もread-only、指定モデル、サブエージェント禁止、JSON Schemaを維持します。
+`--no-subagents`は新規会話の起動時に指定します。`resume`では保存済みの設定を継承し、新規起動専用のこの引数は渡しません。
 stdinには役割の指示と`input.json`のパスを渡します。入力中の担当報告は、同じrunnerが受け取った結果については要約と`result.json`・`report.md`のパスへ置き換えます。確定仕様も呼び出し単位の`specification.md`へ保存し、パスで渡します。
 修正・再試行では、同じ役割・同じphaseの直前の正常応答を`previousAttempt`として参照できます。前回の仕様の版を記録し、旧版の証拠を現行版の完了証拠として使わないよう指示します。leaderの会話履歴より、最新の入力・確定仕様の版を優先します。
 入力の`executionControl`は現在の工程と実行許可を表します。相談中の待機・再開操作は報告へ分離し、製品仕様に含めません。実行工程は許可済みとして渡し、過去の相談中の待機指示を持ち越しません。
