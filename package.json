@@ -1,0 +1,14 @@
+{
+  "name": "codex-orchestration",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/cli.mjs",
+    "demo": "node src/cli.mjs --demo",
+    "test": "node --test test",
+    "check:connection": "node scripts/check-connection.mjs",
+    "smoke:ai": "node scripts/smoke-flow.mjs"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "maxRounds": 3,
+  "timeoutMs": 600000,
+  "stages": ["worker", "tester", "reviewer", "leader"],
+  "roles": {
+    "leader": { "sandbox": "read-only", "skills": [] },
+    "worker": { "sandbox": "workspace-write", "skills": [] },
+    "tester": { "sandbox": "workspace-write", "skills": [] },
+    "reviewer": { "sandbox": "read-only", "skills": [] }
+  }
+}
