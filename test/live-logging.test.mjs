@@ -43,7 +43,7 @@ test('events and last activity are readable before the CLI process exits', async
         return event.includes('turn.started') && activity.type === 'turn.started';
       } catch { return false; }
     });
-    const result = { status: 'completed', summary: 'done', artifacts: [], checks: [], issues: [], decision: 'none', specification: '' };
+    const result = { status: 'completed', summary: 'done', artifacts: [], checks: [], issues: [], decision: 'none', specification: '', specificationEdits: [], manualChecks: [] };
     await writeFile(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result));
     child.emit('close', 0);
     assert.equal((await running).status, 'completed');

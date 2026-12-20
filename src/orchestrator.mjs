@@ -3,10 +3,12 @@ import { join } from 'node:path';
 import { validateResult } from './contracts.mjs';
 import { validateConfig } from './config.mjs';
 import { renderReport, statusLabel } from './reporting.mjs';
+import { validateSpecification } from './specification.mjs';
 
 export async function orchestrate({ taskName, specification, run, runDir, maxRounds = 3, stages, progress = console.log, onConsult, readSteering }) {
   const configuration = validateConfig({ maxRounds, ...(stages ? { stages } : {}) });
   if (!specification?.trim()) throw new Error('Specification is required');
+  specification = validateSpecification(specification);
   let feedback = null, results = {}, index = 0;
   const state = { taskName, status: 'running', round: 1, revision: 0, stage: null, specification, stages: configuration.stages, history: [] };
   const save = async () => {
@@ -66,6 +68,7 @@ export async function orchestrate({ taskName, specification, run, runDir, maxRou
   const resume = async (resolution, { restart = false } = {}) => {
     const nextSpecification = resolution.specification ?? specification;
     if (typeof nextSpecification !== 'string' || !nextSpecification.trim()) throw new Error('再開仕様が空です。');
+    validateSpecification(nextSpecification);
     feedback = { results, userGuidance: resolution.guidance ?? '', previousFeedback: feedback?.userGuidance ?? null };
     if (restart || resolution.action === 'restart' || nextSpecification !== specification) {
       await invalidate('仕様またはユーザーの判断条件が更新されました。');
@@ -110,7 +113,10 @@ export async function orchestrate({ taskName, specification, run, runDir, maxRou
       const gatesPass = configuration.stages.every(role => results[role].status === 'completed')
         && results.tester.checks.length > 0 && results.reviewer.issues.length === 0;
       await record({ type: 'leader_decision', round: state.round, decision, gatesPass });
-      if (decision === 'complete' && gatesPass) return finish('completed', results.leader.summary);
+      if (decision === 'complete' && gatesPass) {
+        state.manualChecks = [...new Set(Object.values(results).flatMap(result => result.manualChecks ?? []))];
+        return finish(state.manualChecks.length ? 'awaiting_manual' : 'completed', results.leader.summary);
+      }
       if (!['complete', 'revise'].includes(decision)) throw new Error(`Unexpected execution decision: ${decision}`);
       feedback = { results, gateRejected: decision === 'complete' && !gatesPass };
       if (state.round >= maxRounds) {

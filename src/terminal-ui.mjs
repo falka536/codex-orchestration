@@ -31,7 +31,8 @@ export function createTerminalUI(output = process.stdout) {
       stop();
       output.write(`\n========== ${statusLabel(state.status)} ==========\n${state.summary}\n`);
       if (state.blockers?.length) output.write(`\n停止理由:\n${state.blockers.map(issue => `- ${issue}`).join('\n')}\n`);
-      if (state.status !== 'completed') output.write('依頼は完了していません。停止理由と未実行工程を確認してください。\n');
+      if (state.status === 'awaiting_manual') output.write('自動工程は完了しました。最終報告の手動確認項目をユーザーが確認してください。\n');
+      else if (state.status !== 'completed') output.write('依頼は完了していません。停止理由と未実行工程を確認してください。\n');
       output.write(`結果: ${runDir}/final-report.md\n状況: ${runDir}/status.md\n`);
     }
   };

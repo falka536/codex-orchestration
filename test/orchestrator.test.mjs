@@ -144,3 +144,35 @@ test('mid-run cancellation cannot proceed to the next stage', async t => {
   assert.deepEqual(calls, ['worker']);
   assert.equal(state.history[0].stale, true);
 });
+
+test('user-owned manual checks finish automatic stages without blocking review or claiming full completion', async t => {
+  const calls = [];
+  const state = await execute(t, async role => {
+    calls.push(role);
+    return { ...ok(role), manualChecks: role === 'worker' ? [] : ['User verifies the reset button in the browser.'] };
+  }, { onConsult: async () => { throw new Error('Manual checks must not cause a consultation loop'); } });
+  assert.deepEqual(calls, ['worker', 'tester', 'reviewer', 'leader']);
+  assert.equal(state.status, 'awaiting_manual');
+  assert.deepEqual(state.manualChecks, ['User verifies the reset button in the browser.']);
+});
+
+test('manual checks cannot bypass automatic failures, missing evidence or unresolved review issues', async t => {
+  for (const problem of ['test-failure', 'no-evidence', 'review-issue', 'blocked']) {
+    const state = await execute(t, async role => ({ ...ok(role), manualChecks: ['User checks the screen.'],
+      ...(role === 'tester' && problem === 'test-failure' ? { status: 'needs_changes', issues: ['Test failed'] } : {}),
+      ...(role === 'tester' && problem === 'no-evidence' ? { checks: [] } : {}),
+      ...(role === 'reviewer' && problem === 'review-issue' ? { issues: ['Incorrect attack display'] } : {}),
+      ...(role === 'tester' && problem === 'blocked' ? { status: 'blocked', issues: ['Runtime unavailable'] } : {})
+    }), { maxRounds: 1 });
+    assert.equal(state.status, 'consult', problem);
+  }
+});
+
+test('execution does not start when a specification contains consultation-only prohibitions', async t => {
+  const runDir = await mkdtemp(join(tmpdir(), 'codex-invalid-spec-'));
+  t.after(() => rm(runDir, { recursive: true, force: true }));
+  let called = false;
+  await assert.rejects(orchestrate({ specification: 'この相談ではテスト実行、実行再開を行わない。', runDir,
+    run: async () => { called = true; return ok('worker'); }, progress() {} }), /相談中の実行禁止/);
+  assert.equal(called, false);
+});
